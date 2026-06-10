@@ -3,23 +3,46 @@
    Portfolio Rebalance Calculator
    ============================================================ */
 
-/* ── State ── */
-let state = {
-  groups: [],          // { id, name, color, targetPct, assets: [{id,name,value,targetPct}] }
-  addMoney: 0,         // เงินที่ต้องการเพิ่ม
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getFirestore, doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCIu07FTMQvOWKBZidVoHD91HHFgHvlCbA",
+  authDomain: "pixelport-rebalance.firebaseapp.com",
+  projectId: "pixelport-rebalance",
+  storageBucket: "pixelport-rebalance.firebasestorage.app",
+  messagingSenderId: "512909146399",
+  appId: "1:512909146399:web:8fb76df73f8f2c3f03582a",
+  measurementId: "G-Z56N5EBPM6"
 };
 
-const STORAGE_KEY = 'pixelport_v2';
-const PALETTE = [
-  '#00ff88', '#00e5ff', '#ffd700', '#ff2d78', '#bf5fff',
-  '#ff7c00', '#39ff14', '#f72585', '#4cc9f0', '#7bf1a8',
-];
-let paletteIdx = 0;
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
 
 /* ── Utility ── */
 function uid() {
   return Math.random().toString(36).slice(2, 10);
 }
+
+// Port ID Logic
+let portId = new URLSearchParams(window.location.search).get('port');
+if (!portId) {
+  portId = uid();
+  const url = new URL(window.location);
+  url.searchParams.set('port', portId);
+  window.history.replaceState({}, '', url);
+}
+
+/* ── State ── */
+let state = {
+  groups: [],          // { id, name, color, targetPct, assets: [{id,name,value,targetPct,color}] }
+  addMoney: 0,         // เงินที่ต้องการเพิ่ม
+};
+const PALETTE = [
+  '#00ff88', '#00e5ff', '#ffd700', '#ff2d78', '#bf5fff',
+  '#ff7c00', '#39ff14', '#f72585', '#4cc9f0', '#7bf1a8',
+];
+let paletteIdx = 0;
 
 function fmt(n) {
   if (Math.abs(n) >= 1_000_000) return '฿' + (n / 1_000_000).toFixed(2) + 'M';
@@ -36,15 +59,68 @@ function clamp(v, lo, hi) {
 }
 
 /* ── Storage ── */
+let saveTimeout = null;
 function save() {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) { }
+  if (saveTimeout) clearTimeout(saveTimeout);
+  saveTimeout = setTimeout(async () => {
+    try {
+      await setDoc(doc(db, "ports", portId), state);
+    } catch (e) {
+      console.error("Error saving to Firestore", e);
+    }
+  }, 500);
 }
 
-function load() {
+async function load() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) state = JSON.parse(raw);
-  } catch (e) { }
+    const docSnap = await getDoc(doc(db, "ports", portId));
+    if (docSnap.exists()) {
+      state = docSnap.data();
+    } else {
+      populateSampleData();
+    }
+    renderAll();
+  } catch (e) {
+    console.error("Error loading from Firestore", e);
+    populateSampleData();
+    renderAll();
+  }
+}
+
+function populateSampleData() {
+  if (state.groups.length === 0) {
+    state.groups = [
+      {
+        id: uid(), name: 'หุ้นไทย', color: '#00ff88', targetPct: 40,
+        assets: [
+          { id: uid(), name: 'SET ETF', value: 50000, targetPct: 50, color: '#00ff88' },
+          { id: uid(), name: 'หุ้น PTT', value: 30000, targetPct: 30, color: '#00d771' },
+          { id: uid(), name: 'หุ้น KBANK', value: 20000, targetPct: 20, color: '#00b05b' },
+        ]
+      },
+      {
+        id: uid(), name: 'หุ้นต่างประเทศ', color: '#00e5ff', targetPct: 30,
+        assets: [
+          { id: uid(), name: 'S&P500 ETF', value: 60000, targetPct: 60, color: '#00e5ff' },
+          { id: uid(), name: 'Nasdaq ETF', value: 40000, targetPct: 40, color: '#00bed4' },
+        ]
+      },
+      {
+        id: uid(), name: 'ตราสารหนี้', color: '#ffd700', targetPct: 20,
+        assets: [
+          { id: uid(), name: 'พันธบัตรรัฐบาล', value: 45000, targetPct: 75, color: '#ffd700' },
+          { id: uid(), name: 'Bond Fund', value: 15000, targetPct: 25, color: '#e6c200' },
+        ]
+      },
+      {
+        id: uid(), name: 'ทองคำ / สินค้าโภคภัณฑ์', color: '#ff7c00', targetPct: 10,
+        assets: [
+          { id: uid(), name: 'Gold Fund', value: 28000, targetPct: 100, color: '#ff7c00' },
+        ]
+      },
+    ];
+    save();
+  }
 }
 
 /* ── Canvas / Chart Drawing ── */
@@ -770,46 +846,18 @@ document.getElementById('newGroupTarget').addEventListener('keypress', (e) => {
   if (e.key === 'Enter') addGroup();
 });
 
+/* ── Global Exports for Inline Handlers ── */
+window.addGroup = addGroup;
+window.deleteGroup = deleteGroup;
+window.addAsset = addAsset;
+window.deleteAsset = deleteAsset;
+window.updateAssetName = updateAssetName;
+window.updateAssetValue = updateAssetValue;
+window.updateAssetTargetPct = updateAssetTargetPct;
+window.updateAssetColor = updateAssetColor;
+window.resetAll = resetAll;
+
 /* ── Init ── */
-load();
 initPixelBg();
-
-// Set initial color from palette
 document.getElementById('newGroupColor').value = PALETTE[0];
-
-// Pre-populate with sample data if empty
-if (state.groups.length === 0) {
-  state.groups = [
-    {
-      id: uid(), name: 'หุ้นไทย', color: '#00ff88', targetPct: 40,
-      assets: [
-        { id: uid(), name: 'SET ETF', value: 50000, targetPct: 50 },
-        { id: uid(), name: 'หุ้น PTT', value: 30000, targetPct: 30 },
-        { id: uid(), name: 'หุ้น KBANK', value: 20000, targetPct: 20 },
-      ]
-    },
-    {
-      id: uid(), name: 'หุ้นต่างประเทศ', color: '#00e5ff', targetPct: 30,
-      assets: [
-        { id: uid(), name: 'S&P500 ETF', value: 60000, targetPct: 60 },
-        { id: uid(), name: 'Nasdaq ETF', value: 40000, targetPct: 40 },
-      ]
-    },
-    {
-      id: uid(), name: 'ตราสารหนี้', color: '#ffd700', targetPct: 20,
-      assets: [
-        { id: uid(), name: 'พันธบัตรรัฐบาล', value: 45000, targetPct: 75 },
-        { id: uid(), name: 'Bond Fund', value: 15000, targetPct: 25 },
-      ]
-    },
-    {
-      id: uid(), name: 'ทองคำ / สินค้าโภคภัณฑ์', color: '#ff7c00', targetPct: 10,
-      assets: [
-        { id: uid(), name: 'Gold Fund', value: 28000, targetPct: 100 },
-      ]
-    },
-  ];
-  save();
-}
-
-renderAll();
+load();
